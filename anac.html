@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ANAC / AN-AES – Full (Encoder + Decoder con Band Upscale 2×)</title>
+  <style>
+    :root{--bg:#0b0d10;--card:#12151a;--ink:#e8edf2;--muted:#a7b0ba;--accent:#4cc9f0;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--border:#1f2937}
+    html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu}
+    .wrap{max-width:1120px;margin:0 auto;padding:20px}
+    h1{margin:0 0 .25rem 0;font-size:1.6rem}
+    h2{font-size:1.05rem;color:var(--muted);margin:.25rem 0 .5rem 0}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px}
+    .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .btn{background:#1f2937;color:var(--ink);border:1px solid var(--border);padding:10px 14px;border-radius:12px;cursor:pointer}
+    .btn.primary{background:var(--accent);color:#001018;border-color:transparent}
+    .btn:disabled{opacity:.5;cursor:not-allowed}
+    input[type=file], select, input[type=number]{background:#0f1318;color:var(--ink);border:1px solid var(--border);border-radius:12px;padding:10px}
+    textarea{width:100%;min-height:160px;background:#0f1318;color:var(--ink);border:1px solid var(--border);border-radius:12px;padding:10px;font-family:ui-monospace}
+    .meter{height:10px;background:#0f1318;border:1px solid var(--border);border-radius:999px;overflow:hidden}
+    .meter > span{display:block;height:100%;background:linear-gradient(90deg,var(--accent),#00e887)}
+    .small{font-size:.9rem;color:var(--muted)}
+    .pill{padding:2px 8px;border:1px solid var(--border);border-radius:999px;color:var(--muted);font-size:.8rem}
+    .chip{padding:4px 10px;border:1px solid var(--border);border-radius:999px}
+    .hidden{display:none}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="row" style="justify-content:space-between;align-items:baseline">
+      <div>
+        <h1>ANAC / AN-AES – Full</h1>
+        <div class="small">Audio Numeric Archival Code — <span class="pill">client‑only</span> <span class="pill">offline</span> <span class="pill">file unico .html</span></div>
+      </div>
+      <div class="pill">Encoder + Decoder con Band Upscale 2×</div>
+    </div>
+
+    <div class="grid">
+      <!-- ENCODER -->
+      <section class="card">
+        <h2>Encoder — Audio → TXT (ANAC)</h2>
+        <div class="row">
+          <input id="audioFile" type="file" accept="audio/*" />
+          <select id="encMode"><option value="standard" selected>Standard — 50–15000 Hz • 100 bande • 10 ms</option><option value="sc32_lpc_rice">SC-32 • Lossless (LPC+Rice+Base91) — 80–6000 Hz • 32 bande • 20 ms</option></select>
+          <span class="small">SR interno: <b>16000 Hz</b> • FFT: <b>256</b> • Hop: <b><span id="hopLbl">10</span> ms</b></span>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="btnEncode" disabled>Codifica ANAC</button>
+          <button class="btn" id="btnDownloadTxt" disabled>Scarica .txt</button>
+        </div>
+        <div class="meter" style="margin-top:8px"><span id="encProg" style="width:0%"></span></div>
+        <div class="small" id="encStatus">Nessun file caricato.</div>
+        <textarea id="txtPreview" readonly placeholder="Anteprima testo ANAC..."></textarea>
+      </section>
+
+      <!-- DECODER -->
+      <section class="card">
+        <h2>Decoder — TXT (ANAC) → Audio</h2>
+        <div class="row">
+          <input id="txtFile" type="file" accept="text/plain,.txt" />
+          <button class="btn primary" id="btnDecode" disabled>Ricostruisci Audio</button>
+          <button class="btn" id="btnPlay" disabled>Riproduci</button>
+          <button class="btn" id="btnDownloadWav" disabled>Scarica .wav</button>
+        </div>
+        <div class="row">
+          <label class="chip">SR uscita
+            <select id="outSR">
+              <option value="16000">16 kHz</option>
+              <option value="32000" selected>32 kHz</option>
+              <option value="48000">48 kHz</option>
+            </select>
+          </label>
+          <label class="chip">Decoder
+            <select id="decQual">
+              <option value="base">Base (1 sine/banda)</option>
+              <option value="demetal" selected>De‑metal (3 sines/banda)</option>
+            </select>
+          </label>
+          <label class="chip"><input type="checkbox" id="boost2k5" checked/> Boost intelligibilità (2–5 kHz)</label>
+          <label class="chip"><input type="checkbox" id="hfEnh" checked/> HF enhancer (8–14 kHz)</label>
+          <label class="chip"><input type="checkbox" id="bandUpscale" checked/> Band Upscale 2× (N→2N)</label>
+        </div>
+        <div class="meter" style="margin-top:8px"><span id="decProg" style="width:0%"></span></div>
+        <div class="small" id="decStatus">Carica un .txt ANAC.</div>
+        <audio id="player" controls class="hidden" style="margin-top:8px"></audio>
+        <textarea id="txtMeta" readonly placeholder="Header e diagnostica..."></textarea>
+      </section>
+    </div>
+  </div>
+
+<script>
+/******** Basics ********/
+const SR_TARGET = 16000;
+const FFT_SIZE = 256;
+function hann(N){ const w=new Float32Array(N); for(let n=0;n<N;n++) w[n]=0.5*(1-Math.cos(2*Math.PI*n/(N-1))); return w; }
+function hzToBin(hz, sr=SR_TARGET, fft=FFT_SIZE){ return Math.min(fft/2-1, Math.max(0, Math.round(hz*fft/sr))); }
+function centersForMode(mode){
+  if((mode||"").toLowerCase()==='sc32_lpc_rice'){
+    const b=32, fmin=80, fmax=6000;
+    const a=new Float32Array(b);
+    for(let i=0;i<b;i++) a[i]=fmin*Math.pow(fmax/fmin, i/(b-1));
+    return a;
+  } else {
+    const b=100, fmin=50, fmax=15000;
+    const a=new Float32Array(b);
+    for(let i=0;i<b;i++) a[i]=fmin*Math.pow(fmax/fmin, i/(b-1));
+    return a;
+  }
+}
+function pcmToWavBlob(float32, sampleRate){
+  const numChannels=1, bytesPerSample=2, blockAlign=numChannels*bytesPerSample;
+  const buffer=new ArrayBuffer(44 + float32.length*bytesPerSample); const view=new DataView(buffer);
+  function U16(o,v){view.setUint16(o,v,true)} function U32(o,v){view.setUint32(o,v,true)}
+  function W(o,s){ for(let i=0;i<s.length;i++) view.setUint8(o+i, s.charCodeAt(i)); }
+  W(0,'RIFF'); U32(4,36+float32.length*bytesPerSample); W(8,'WAVE');
+  W(12,'fmt '); U32(16,16); U16(20,1); U16(22,numChannels); U32(24,sampleRate); U32(28,sampleRate*blockAlign); U16(32,blockAlign); U16(34,8*bytesPerSample);
+  W(36,'data'); U32(40,float32.length*bytesPerSample);
+  let off=44; for(let i=0;i<float32.length;i++){ let s=Math.max(-1,Math.min(1,float32[i])); view.setInt16(off, s<0?s*0x8000:s*0x7FFF, true); off+=2; }
+  return new Blob([buffer], {type:'audio/wav'});
+}
+function resampleLinearMono(pcm, srcSR, dstSR){
+  if(srcSR===dstSR) return pcm;
+  const ratio=dstSR/srcSR, outLen=Math.max(1,Math.floor(pcm.length*ratio)), out=new Float32Array(outLen);
+  for(let i=0;i<outLen;i++){ const t=i/ratio; const i0=Math.floor(t), i1=Math.min(pcm.length-1,i0+1), a=pcm[i0], b=pcm[i1], f=t-i0; out[i]=a+(b-a)*f; }
+  return out;
+}
+
+function fftRadix2(re, im){
+  const n = re.length; let j=0;
+  for(let i=0;i<n;i++){
+    if(i<j){ const tr=re[i]; re[i]=re[j]; re[j]=tr; const ti=im[i]; im[i]=im[j]; im[j]=ti; }
+    let m = n >> 1;
+    while(m>=1 && j>=m){ j -= m; m >>= 1; }
+    j += m;
+  }
+  for(let len=2; len<=n; len<<=1){
+    const ang = -2*Math.PI/len;
+    const wre0 = Math.cos(ang), wim0 = Math.sin(ang);
+    for(let i=0; i<n; i+=len){
+      let wre = 1, wim = 0;
+      for(let k=0;k<len/2;k++){
+        const u_re = re[i+k], u_im = im[i+k];
+        const v_re = re[i+k+len/2]*wre - im[i+k+len/2]*wim;
+        const v_im = re[i+k+len/2]*wim + im[i+k+len/2]*wre;
+        re[i+k] = u_re + v_re;
+        im[i+k] = u_im + v_im;
+        re[i+k+len/2] = u_re - v_re;
+        im[i+k+len/2] = u_im - v_im;
+        const n_wre = wre*wre0 - wim*wim0;
+        const n_wim = wre*wim0 + wim*wre0;
+        wre = n_wre; wim = n_wim;
+      }
+    }
+  }
+  return {re, im};
+}
+
+/******** Encoder ********/
+const audioFile=document.getElementById('audioFile');
+const btnEncode=document.getElementById('btnEncode');
+const btnDownloadTxt=document.getElementById('btnDownloadTxt');
+const encMode=document.getElementById('encMode');
+const hopLbl=document.getElementById('hopLbl');
+const encProg=document.getElementById('encProg');
+const encStatus=document.getElementById('encStatus');
+const txtPreview=document.getElementById('txtPreview');
+
+let encResultText='', lastLoadedAudioName='';
+
+function frameMsForMode(m){
+  return (m && m.toLowerCase()==='sc32_lpc_rice') ? 20 : 10;
+}
+encMode.addEventListener('change', ()=>{ hopLbl.textContent=frameMsForMode(encMode.value); });
+
+// init hop label
+hopLbl.textContent = frameMsForMode(encMode.value);
+
+audioFile.addEventListener('change', ()=>{
+  btnEncode.disabled = !audioFile.files.length;
+  encStatus.textContent = audioFile.files.length ? `File pronto: ${audioFile.files[0].name}` : 'Nessun file caricato.';
+});
+
+btnEncode.addEventListener('click', async ()=>{
+  if(!audioFile.files.length) return;
+  const mode = encMode.value;
+  btnEncode.disabled=true; encProg.style.width='3%'; encStatus.textContent='Analisi e codifica in corso...';
+  try{
+    const file=audioFile.files[0]; lastLoadedAudioName=file.name.replace(/\.[^/.]+$/,'');
+    const arrayBuf=await file.arrayBuffer();
+    const ac=new (window.AudioContext||window.webkitAudioContext)();
+    const audioBuf=await new Promise((res,rej)=>ac.decodeAudioData(arrayBuf,res,rej));
+    const chs=audioBuf.numberOfChannels, srcSR=audioBuf.sampleRate, srcLen=audioBuf.length;
+    const mono=new Float32Array(srcLen);
+    for(let i=0;i<srcLen;i++){ let s=0; for(let c=0;c<chs;c++) s+=audioBuf.getChannelData(c)[i]; mono[i]=s/chs; }
+    const pcm=resampleLinearMono(mono, srcSR, SR_TARGET);
+    if(mode==='sc32_lpc_rice'){
+      const out = await encodeSC32_LPC_Rice(pcm, lastLoadedAudioName);
+      encResultText = out.text;
+      txtPreview.value = encResultText.slice(0,12000);
+      encStatus.textContent='Completato (SC-32 LPC+Rice).';
+      encProg.style.width='100%'; btnDownloadTxt.disabled=false;
+    } else {
+      // --- existing Standard path ---
+      const frame_ms=frameMsForMode(encMode.value), hop=Math.round(SR_TARGET*frame_ms/1000);
+      const centers=centersForMode(encMode.value), bands=centers.length;
+      const bins=[];
+      for(let b=0;b<bands;b++){
+        const prev=b>0?centers[b-1]:centers[b]/Math.pow(centers[b+1]/centers[b],0.5);
+        const next=b<bands-1?centers[b+1]:centers[b]*Math.pow(centers[b]/centers[b-1],0.5);
+        const f0=Math.sqrt(prev*centers[b]), f1=Math.sqrt(centers[b]*next);
+        bins.push([hzToBin(f0), hzToBin(f1)]);
+      }
+      const frames=Math.max(1,Math.floor(pcm.length/hop));
+      const header=[
+        `# ANAC 1.0 | mode=Standard | bands=${bands} | fmin=${centers[0].toFixed(2)} | fmax=${centers[bands-1].toFixed(2)} | q=0..99 (0=max) | frame_ms=${frame_ms} | sr=${SR_TARGET}`,
+        `# title=${lastLoadedAudioName} | date=${new Date().toISOString()} | duration_s=${(pcm.length/SR_TARGET).toFixed(3)}`,
+        `# frames=${frames}`
+      ];
+      const lines=[...header];
+      const mags=new Float32Array(FFT_SIZE/2);
+      const bandMax=new Float32Array(bands); bandMax.fill(1e-6);
+      const re=new Float32Array(FFT_SIZE), im=new Float32Array(FFT_SIZE);
+      // first pass: running max
+      for(let f=0; f<frames; f++){
+        const start=f*hop; re.fill(0); im.fill(0);
+        const avail=Math.min(FFT_SIZE, pcm.length-start);
+        const W=hann(Math.min(FFT_SIZE, avail));
+        for(let i=0;i<avail;i++) re[i]=pcm[start+i]*(i<W.length?W[i]:1);
+        fftRadix2(re, im);
+        for(let k=0;k<FFT_SIZE/2;k++){ mags[k]=Math.hypot(re[k],im[k]); }
+        for(let b=0;b<bands;b++){ const [b0,b1]=bins[b]; const m=avgMagInRange(mags,b0,b1); if(m>bandMax[b]) bandMax[b]=m; }
+        if(f%20===0) encProg.style.width=`${Math.round(100*f/frames)}%`;
+      }
+      // second pass: write rows
+      for(let f=0; f<frames; f++){
+        const start=f*hop; re.fill(0); im.fill(0);
+        const avail=Math.min(FFT_SIZE, pcm.length-start);
+        const W=hann(Math.min(FFT_SIZE, avail));
+        for(let i=0;i<avail;i++) re[i]=pcm[start+i]*(i<W.length?W[i]:1);
+        fftRadix2(re, im);
+        for(let k=0;k<FFT_SIZE/2;k++){ mags[k]=Math.hypot(re[k],im[k]); }
+        const row=new Array(bands);
+        for(let b=0;b<bands;b++){
+          const [b0,b1]=bins[b]; const m=avgMagInRange(mags,b0,b1);
+          const m_norm = bandMax[b]>0 ? (m/bandMax[b]) : 0;
+          const m_log = Math.log1p(9*m_norm)/Math.log(10);
+          const q = 99 - Math.round(99*m_log);
+          row[b]=q;
+        }
+        lines.push(row.join(' ')); if(f%20===0) encProg.style.width=`${Math.round(100*f/frames)}%`;
+      }
+      encResultText=lines.join('\n'); txtPreview.value=encResultText.slice(0,12000);
+      encStatus.textContent=`Completato: ${frames} frame, ${bands} bande.`; encProg.style.width='100%'; btnDownloadTxt.disabled=false;
+    }
+  }catch(err){
+    console.error(err); encStatus.textContent='Errore durante la codifica: '+(err&&err.stack?err.stack:err);
+  }finally{ btnEncode.disabled=false; }
+});
+
+btnDownloadTxt.addEventListener('click', ()=>{
+  const blob=new Blob([encResultText],{type:'text/plain;charset=utf-8'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`${lastLoadedAudioName||'audio'}.anac.txt`; a.click();
+});
+
+/******** Decoder ********/
+const txtFile=document.getElementById('txtFile');
+const btnDecode=document.getElementById('btnDecode');
+const btnPlay=document.getElementById('btnPlay');
+const btnDownloadWav=document.getElementById('btnDownloadWav');
+const txtMeta=document.getElementById('txtMeta');
+const decProg=document.getElementById('decProg');
+const decStatus=document.getElementById('decStatus');
+const player=document.getElementById('player');
+const outSRSel=document.getElementById('outSR');
+const decQual=document.getElementById('decQual');
+const boost2k5=document.getElementById('boost2k5');
+const hfEnh=document.getElementById('hfEnh');
+const bandUpscale=document.getElementById('bandUpscale');
+
+function parseANAC(text){
+  text=text.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').replace(/\r/g,'\n');
+  const all=text.split('\n').filter(Boolean);
+  const header=all.filter(l=>l.trim().startsWith('# '));
+  const data=all.filter(l=>!l.trim().startsWith('# '));
+  // Try compressed parser first
+  try{
+    const maybe = maybeParseCompressedANAC(header, data);
+    if(maybe) return maybe;
+  }catch(e){
+    console.error('Compressed parse failed:', e);
+  }
+  // Fallback: numeric rows legacy
+  let mode='standard', bands=null,fmin=50,fmax=15000,sr=SR_TARGET,frame_ms=10;
+  if(header.length){
+    const h=header[0];
+    const kv=Object.fromEntries((h.match(/\b([a-zA-Z_]+)=([^|]+)/g)||[]).map(s=>{const i=s.indexOf('='); return [s.slice(0,i).trim(), s.slice(i+1).trim()];}));
+    if(kv.mode){ const m=kv.mode.toLowerCase(); mode=m.includes('ultra')?'ultrarigid':(m.includes('speech')?'speech':'standard'); }
+    if(kv.bands && !isNaN(parseInt(kv.bands))) bands=parseInt(kv.bands);
+    if(kv.fmin) fmin=parseFloat(kv.fmin);
+    if(kv.fmax) fmax=parseFloat(kv.fmax);
+    if(kv.sr) sr=parseInt(kv.sr);
+    if(kv.frame_ms) frame_ms=parseInt(kv.frame_ms);
+  }
+  function nums(l){ return l.replace(/[^\S\r\n]+/g,' ').trim().split(/\s+/).filter(t=>/^[+-]?\d+$/.test(t)).map(Number); }
+  const rowsRaw=data.map(nums);
+  if(!bands){
+    const counts=new Map(); rowsRaw.forEach(r=>counts.set(r.length,(counts.get(r.length)||0)+1));
+    let best=null,c=-1; counts.forEach((v,k)=>{ if(k>=10&&v>c){c=v; best=k;} }); bands=best||100;
+  }
+  const rows=[], skipped=[];
+  for(const r of rowsRaw){ if(r.length>=bands) rows.push(r.slice(0,bands)); else if(r.length>0) skipped.push(r.length); }
+  const meta=header.join('\n')+`
+[parser] bands=${bands} | righe usate=${rows.length} | righe scartate(<${bands})=${skipped.length}`;
+  return {mode,bands,fmin,fmax,sr,frame_ms,meta,rows};
+}
+function centersFromBounds(bands,fmin,fmax){ const a=new Float32Array(bands); for(let i=0;i<bands;i++) a[i]=fmin*Math.pow(fmax/fmin,i/(bands-1)); return a; }
+
+function qToAmp(q){
+  const ml = (99 - q)/99;
+  const amp = (Math.pow(10, ml) - 1) / 9;
+  return Math.max(0, Math.min(1, amp));
+}
+function ampToQ(a){
+  const aa = Math.max(0, Math.min(1, a));
+  const ml = Math.log10(1 + 9*aa);
+  return 99 - Math.round(99 * ml);
+}
+
+function upsampleBands2x(rows, centers){
+  const B=centers.length, B2=B*2;
+  const centers2=new Float32Array(B2);
+  for(let b=0;b<B;b++){ centers2[2*b]=centers[b]; centers2[2*b+1]=(b<B-1)?Math.sqrt(centers[b]*centers[b+1]):centers[b]; }
+  const rows2=rows.map(row=>{
+    const a=row.map(qToAmp);
+    const aSm=a.slice();
+    for(let i=2;i<a.length-2;i++){ const m=[a[i-2],a[i-1],a[i],a[i+1],a[i+2]].sort((x,y)=>x-y)[2]; aSm[i]=0.6*m+0.4*((a[i-1]+a[i]+a[i+1])/3); }
+    const out=new Array(B2);
+    for(let b=0;b<B;b++){ out[2*b]=aSm[b]; out[2*b+1]=(b<B-1)? Math.sqrt(aSm[b]*aSm[b+1]) : aSm[b]; }
+    const g=Math.sqrt(B/B2); for(let i=0;i<B2;i++) out[i]*=g;
+    return out.map(ampToQ);
+  });
+  return {rows2, centers2};
+}
+
+// Oversample SR helpers
+function oversample2x(x){ const y=new Float32Array(x.length*2); for(let i=0;i<x.length-1;i++){const a=x[i],b=x[i+1]; y[2*i]=a; y[2*i+1]=(a+b)/2;} y[y.length-2]=x[x.length-1]; y[y.length-1]=x[x.length-1]; return y; }
+function oversample3x(x){ const y=new Float32Array(x.length*3); for(let i=0;i<x.length-1;i++){const a=x[i],b=x[i+1]; y[3*i]=a; y[3*i+1]=(2*a+b)/3; y[3*i+2]=(a+2*b)/3;} y[y.length-3]=x[x.length-1]; y[y.length-2]=x[x.length-1]; y[y.length-1]=x[x.length-1]; return y; }
+
+function biquadBandpass(x, sr, f0, Q){ const w0=2*Math.PI*f0/sr, alpha=Math.sin(w0)/(2*Q); const b0=Q*alpha,b1=0,b2=-Q*alpha,a0=1+alpha,a1=-2*Math.cos(w0),a2=1-alpha; const out=new Float32Array(x.length); let x1=0,x2=0,y1=0,y2=0; for(let n=0;n<x.length;n++){ const xn=x[n]; const y=(b0/a0)*xn + (b1/a0)*x1 + (b2/a0)*x2 - (a1/a0)*y1 - (a2/a0)*y2; out[n]=y; x2=x1;x1=xn;y2=y1;y1=y; } return out; }
+function applyHFEnhancer(pcm, sr, env){ if(sr<32000) return pcm; const N=pcm.length; const noise=new Float32Array(N); for(let i=0;i<N;i++) noise[i]=(Math.random()*2-1); let bp=biquadBandpass(noise,sr,10000,1.0); bp=biquadBandpass(bp,sr,12000,1.0); const out=new Float32Array(N); for(let i=0;i<N;i++){ out[i]=pcm[i] + 0.05*(env?env[i]:1)*bp[i]; } return out; }
+let RNG=123456; function rand(){ let x=RNG|=0; x^=x<<13; x^=x>>>17; x^=x<<5; RNG=x; return (x>>>0)/4294967296; }
+
+function synth(rows, sr, frame_ms, centers, quality, boost){
+  const frames=rows.length, bands=rows[0].length, hop=Math.round(sr*frame_ms/1000), total=frames*hop;
+  const out=new Float32Array(total), env=new Float32Array(total);
+  const w=new Float32Array(bands); for(let b=0;b<bands;b++) w[b]=2*Math.PI*centers[b]/sr;
+  const amps=rows.map(r=>r.map(qToAmp));
+  // smoothing temporale 5-punti
+  for(let b=0;b<bands;b++){ for(let f=2;f<frames-2;f++){ const a0=amps[f-2][b],a1=amps[f-1][b],a2=amps[f][b],a3=amps[f+1][b],a4=amps[f+2][b]; const med=[a0,a1,a2,a3,a4].sort((x,y)=>x-y)[2]; amps[f][b]=0.6*med + 0.4*((a1+a2+a3)/3); } }
+  // tilt 2–5 kHz
+  const tilt=new Float32Array(bands); let lo=0,hi=bands-1;
+  for(let b=0;b<bands;b++){ const f=centers[b]; const k=(f>=2000&&f<=5000&&boost)?1.15:1.0; tilt[b]=k; if(f>=2000&&lo===0) lo=b; if(f<=5000) hi=b; }
+  const phases1=new Float32Array(bands), phases2=new Float32Array(bands), phases3=new Float32Array(bands);
+  const det2=1.015, det3=0.985; const off2=new Float32Array(bands), off3=new Float32Array(bands); for(let b=0;b<bands;b++){off2[b]=2*Math.PI*rand(); off3[b]=2*Math.PI*rand();}
+  const de = (quality==='demetal'), pj=de?0.0008:0.0;
+  const H=null; // window removed to avoid per-frame gating
+  for(let f=0; f<frames; f++){
+    const aN=amps[f], aX=amps[Math.min(frames-1,f+1)];
+    for(let n=0;n<hop;n++){
+      const t=n/hop; let s=0,e=0,ec=0;
+      for(let b=0;b<bands;b++){
+        const a=((1-t)*aN[b] + t*aX[b]) * tilt[b];
+        if(!de){ s+=a*Math.sin(phases1[b]); phases1[b]+=w[b]; }
+        else { const s1=Math.sin(phases1[b]), s2=Math.sin(phases2[b]+off2[b]), s3=Math.sin(phases3[b]+off3[b]); s+=a*(0.46*s1 + 0.27*s2 + 0.27*s3); phases1[b]+=w[b]+pj*(rand()-0.5); phases2[b]+=w[b]*det2+pj*(rand()-0.5); phases3[b]+=w[b]*det3+pj*(rand()-0.5); }
+      }
+      for(let b=lo;b<=hi;b++){ e+=((1-t)*aN[b]+t*aX[b]); ec++; }
+      const sample=(s/Math.sqrt(bands));
+      out[f*hop+n]=sample; env[f*hop+n]=ec?e/ec:0;
+    }
+    if(f%20===0) decProg.style.width=`${Math.round(100*f/frames)}%`;
+  }
+  // normalize audio + env
+  let mx=1e-12; for(let i=0;i<out.length;i++) if(Math.abs(out[i])>mx) mx=Math.abs(out[i]);
+  const g=0.95/mx; for(let i=0;i<out.length;i++) out[i]*=g;
+  let emx=1e-9; for(let i=0;i<env.length;i++) if(env[i]>emx) emx=env[i]; if(emx>0){ for(let i=0;i<env.length;i++) env[i]/=emx; }
+  return {pcm:out, env};
+}
+
+let parsed=null, decodedFloat=null, decodedSR=SR_TARGET, txtNameBase='anac';
+
+txtFile.addEventListener('change', async ()=>{
+  if(!txtFile.files.length){ btnDecode.disabled=true; return; }
+  const f=txtFile.files[0]; txtNameBase=f.name.replace(/\.[^/.]+$/,'');
+  const text=await f.text();
+  parsed=parseANAC(text);
+  txtMeta.value=(parsed.meta||'')+`\n— Bande=${parsed.bands}, SR=${parsed.sr}, Frame=${parsed.frame_ms} ms, Frames=${parsed.rows.length}`;
+  btnDecode.disabled = (parsed.rows.length===0);
+  decStatus.textContent = parsed.rows.length? 'Pronto alla ricostruzione.' : 'File privo di righe valide.';
+});
+
+btnDecode.addEventListener('click', async ()=>{
+  if(!parsed || parsed.rows.length===0) return;
+  btnDecode.disabled=true; decStatus.textContent='Sintesi in corso...'; decProg.style.width='3%';
+  try{
+    decodedSR=parsed.sr||SR_TARGET;
+    let centers=centersFromBounds(parsed.bands, parsed.fmin||50, parsed.fmax||15000);
+    let rows=parsed.rows;
+    if(bandUpscale.checked){ const up=upsampleBands2x(rows, centers); rows=up.rows2; centers=up.centers2; }
+    const target=parseInt(outSRSel.value,10);
+    decodedSR = target;
+    const res=synth(rows, target, parsed.frame_ms||10, centers, decQual.value, boost2k5.checked);
+    let pcm=res.pcm, env=res.env;
+    // Output SR (already synthesized at target; no resampling needed)
+    if(target===32000 && decodedSR===16000){ pcm=oversample2x(pcm); env=oversample2x(env); decodedSR=32000; }
+    if(target===48000){
+      if(decodedSR===16000){ pcm=oversample3x(pcm); env=oversample3x(env); decodedSR=48000; }
+      else if(decodedSR===32000){ pcm=oversample3x(pcm); env=oversample3x(env); // 96k
+        const t=new Float32Array(Math.floor(pcm.length/2)); for(let i=0,j=0;i<t.length;i++,j+=2) t[i]=pcm[j]; pcm=t;
+        const te=new Float32Array(Math.floor(env.length/2)); for(let i=0,j=0;i<te.length;i++,j+=2) te[i]=env[j]; env=te; decodedSR=48000;
+      }
+    }
+    if(hfEnh.checked) pcm=applyHFEnhancer(pcm, decodedSR, env);
+    decodedFloat=pcm;
+    const blob=pcmToWavBlob(decodedFloat, decodedSR); const url=URL.createObjectURL(blob);
+    player.src=url; player.classList.remove('hidden');
+    btnPlay.disabled=false; btnDownloadWav.disabled=false;
+    decStatus.textContent=`OK: ${(decodedFloat.length/decodedSR).toFixed(3)} s • SR=${decodedSR} Hz • bande=${centers.length}`;
+    decProg.style.width='100%';
+  }catch(err){ console.error(err); decStatus.textContent='Errore decodifica: '+(err&&err.stack?err.stack:err); }
+  finally{ btnDecode.disabled=false; }
+});
+
+btnPlay.addEventListener('click', ()=>{ if(player.src) player.play(); });
+btnDownloadWav.addEventListener('click', ()=>{ if(!decodedFloat) return; const a=document.createElement('a'); a.href=URL.createObjectURL(pcmToWavBlob(decodedFloat, decodedSR)); a.download=`${txtNameBase}.recon.wav`; a.click(); });
+
+/******** helpers used in encoder ********/
+function avgMagInRange(mag, b0, b1){ let s=0,c=0; for(let i=b0;i<=b1;i++){ s+=mag[i]; c++; } return c? s/c : 0; }
+
+// ======== Lossless Compression Helpers (Base91, CRC32, Bit IO, Rice) ========
+const BASE91_ENC = (()=>{
+  const T = [];
+  const s = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~\"";
+  for (let i=0;i<s.length;i++) T[i] = s.charCodeAt(i);
+  return T;
+})();
+const BASE91_DEC = (()=>{
+  const D = new Int16Array(256); for(let i=0;i<256;i++) D[i] = -1;
+  const s = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~\"";
+  for(let i=0;i<s.length;i++) D[s.charCodeAt(i)] = i;
+  return D;
+})();
+
+function base91_encode(bytes){
+  let b=0,n=0,out='';
+  for(let i=0;i<bytes.length;i++){
+    b |= bytes[i] << n;
+    n += 8;
+    if(n>13){
+      let v=b & 8191;
+      if(v>88){ b>>=13; n-=13; }
+      else { v=b & 16383; b>>=14; n-=14; }
+      out += String.fromCharCode(BASE91_ENC[v%91], BASE91_ENC[Math.floor(v/91)]);
+    }
+  }
+  if(n){
+    out += String.fromCharCode(BASE91_ENC[b%91]);
+    if(n>7 || b>90) out += String.fromCharCode(BASE91_ENC[Math.floor(b/91)]);
+  }
+  return out;
+}
+function base91_decode(str){
+  let v=-1,b=0,n=0, out=[];
+  for(let i=0;i<str.length;i++){
+    const d=BASE91_DEC[str.charCodeAt(i)]; if(d===-1) continue;
+    if(v<0) v=d;
+    else {
+      v += d*91;
+      b |= v << n;
+      n += (v & 8191) > 88 ? 13 : 14;
+      do { out.push(b & 255); b >>= 8; n -= 8; } while(n>7);
+      v = -1;
+    }
+  }
+  if(v+1){
+    b |= v << n;
+    n += 7;
+    while(n>7){ out.push(b & 255); b >>= 8; n -= 8; }
+  }
+  return new Uint8Array(out);
+}
+
+// CRC32
+let CRC32_TABLE=null;
+function makeCRC32Table(){
+  const poly=0xEDB88320>>>0;
+  const t=new Uint32Array(256);
+  for(let i=0;i<256;i++){
+    let c=i;
+    for(let k=0;k<8;k++) c = (c & 1) ? (poly ^ (c>>>1)) : (c>>>1);
+    t[i]=c>>>0;
+  }
+  return t;
+}
+function crc32(bytes){
+  if(!CRC32_TABLE) CRC32_TABLE = makeCRC32Table();
+  let c=0xFFFFFFFF>>>0;
+  for(let i=0;i<bytes.length;i++){
+    c = CRC32_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c>>>8);
+  }
+  return (c ^ 0xFFFFFFFF)>>>0;
+}
+
+// Bit IO
+class BitWriter{
+  constructor(){ this.buf=[]; this.acc=0; this.bits=0; }
+  writeBits(v, n){
+    v>>>0; n|=0;
+    this.acc |= (v & ((1<<n)-1)) << this.bits;
+    this.bits += n;
+    while(this.bits >= 8){
+      this.buf.push(this.acc & 0xFF);
+      this.acc >>>= 8;
+      this.bits -= 8;
+    }
+  }
+  getBytes(){
+    if(this.bits>0){ this.buf.push(this.acc & 0xFF); this.acc=0; this.bits=0; }
+    return new Uint8Array(this.buf);
+  }
+}
+class BitReader{
+  constructor(bytes){ this.bytes=bytes; this.i=0; this.acc=0; this.bits=0; }
+  readBits(n){
+    while(this.bits < n){
+      if(this.i >= this.bytes.length) throw new Error("BitReader: EOF");
+      this.acc |= this.bytes[this.i++] << this.bits;
+      this.bits += 8;
+    }
+    const v = this.acc & ((1<<n)-1);
+    this.acc >>>= n;
+    this.bits -= n;
+    return v>>>0;
+  }
+}
+
+// ZigZag
+function zigzagEncode(x){ return x>=0 ? (x<<1) : ((-x<<1)-1); }
+function zigzagDecode(z){ return (z & 1) ? (-(z>>>1)-1) : (z>>>1); }
+
+// Rice coding (Golomb-Rice) with fixed parameter k per block
+function rice_k_from_mean(meanAbs){ // meanAbs >=0
+  const k = Math.max(0, Math.round(Math.log2(meanAbs+1)));
+  return k|0;
+}
+function riceEncodeOne(v, k, bw){
+  const q = v>>>k; // quotient (unary)
+  for(let i=0;i<q;i++) bw.writeBits(1,1);
+  bw.writeBits(0,1);
+  if(k>0) bw.writeBits(v & ((1<<k)-1), k);
+}
+function riceDecodeOne(k, br){
+  let q=0; while(br.readBits(1)!==0) q++;
+  const r = k? br.readBits(k) : 0;
+  return (q<<k) | r;
+}
+
+// Map 5-bit Q <-> amplitude (same log curve as 0..99, rescaled)
+function q5ToAmp(q5){
+  const ml = (31 - q5)/31; // 0..1 (log mix)
+  const amp = (Math.pow(10, ml) - 1) / 9;
+  return Math.max(0, Math.min(1, amp));
+}
+function ampToQ5(a){
+  const aa = Math.max(0, Math.min(1, a));
+  const ml = Math.log10(1 + 9*aa);
+  return 31 - Math.round(31 * ml);
+}
+
+// ======== Encoder: SC-32 LPC+Rice+Base91 (lossless on quantized stream) ========
+async function encodeSC32_LPC_Rice(pcm, fileBaseName){
+  const modeName='SC32_LPC_Rice';
+  const centers=centersForMode('sc32_lpc_rice');
+  const frame_ms=frameMsForMode('sc32_lpc_rice'); // 20
+  const hop=Math.round(SR_TARGET*frame_ms/1000);
+  const bands=centers.length;
+  const bins=[];
+  for(let b=0;b<bands;b++){
+    const prev=b>0?centers[b-1]:centers[b]/Math.pow(centers[b+1]/centers[b],0.5);
+    const next=b<bands-1?centers[b+1]:centers[b]*Math.pow(centers[b]/centers[b-1],0.5);
+    const f0=Math.sqrt(prev*centers[b]), f1=Math.sqrt(centers[b]*next);
+    bins.push([hzToBin(f0), hzToBin(f1)]);
+  }
+  const frames=Math.max(1,Math.floor(pcm.length/hop));
+  const mags=new Float32Array(FFT_SIZE/2);
+  const bandMax=new Float32Array(bands); bandMax.fill(1e-6);
+  const re=new Float32Array(FFT_SIZE), im=new Float32Array(FFT_SIZE);
+  // 1) pass: max per banda
+  for(let f=0; f<frames; f++){
+    const start=f*hop; re.fill(0); im.fill(0);
+    const avail=Math.min(FFT_SIZE, pcm.length-start);
+    const W=hann(Math.min(FFT_SIZE, avail));
+    for(let i=0;i<avail;i++) re[i]=pcm[start+i]*(i<W.length?W[i]:1);
+    fftRadix2(re, im);
+    for(let k=0;k<FFT_SIZE/2;k++){ mags[k]=Math.hypot(re[k],im[k]); }
+    for(let b=0;b<bands;b++){ const [b0,b1]=bins[b]; const m=avgMagInRange(mags,b0,b1); if(m>bandMax[b]) bandMax[b]=m; }
+  }
+  // 2) quantizzazione 5-bit → matrice Q[t][b] (0..31, 0 = max)
+  const Q = new Array(frames);
+  for(let f=0; f<frames; f++){
+    const start=f*hop; re.fill(0); im.fill(0);
+    const avail=Math.min(FFT_SIZE, pcm.length-start);
+    const W=hann(Math.min(FFT_SIZE, avail));
+    for(let i=0;i<avail;i++) re[i]=pcm[start+i]*(i<W.length?W[i]:1);
+    fftRadix2(re, im);
+    for(let k=0;k<FFT_SIZE/2;k++){ mags[k]=Math.hypot(re[k],im[k]); }
+    const row=new Uint8Array(bands);
+    for(let b=0;b<bands;b++){
+      const [b0,b1]=bins[b]; const m=avgMagInRange(mags,b0,b1);
+      const m_norm = bandMax[b]>0 ? (m/bandMax[b]) : 0;
+      const m_log = Math.log10(1+9*m_norm);
+      const q5 = 31 - Math.round(31 * m_log); // 0..31
+      row[b]=q5;
+    }
+    Q[f]=row;
+  }
+  // 3) DPCM per banda (LPC(1)): prime righe assolute (5 bit ciascuna), poi delta con Rice
+  const bw=new BitWriter();
+  // header fields in bitstream (minimal): frames (24 bits), bands (8 bits), qbits (6 bits), rice_k (5 bits)
+  bw.writeBits(frames & 0xFFFFFF, 24);
+  bw.writeBits(bands & 0xFF, 8);
+  bw.writeBits(5, 6); // qbits field (allow up to 63 if ever)
+  // collect deltas to estimate k
+  let sumAbs=0, cnt=0;
+  for(let f=1;f<frames;f++){
+    for(let b=0;b<bands;b++){
+      const d = (Q[f][b]|0) - (Q[f-1][b]|0);
+      sumAbs += Math.abs(d); cnt++;
+    }
+  }
+  const meanAbs = cnt? (sumAbs/cnt) : 0;
+  const rice_k = rice_k_from_mean(meanAbs);
+  bw.writeBits(rice_k & 0x1F, 5);
+  // write first frame absolutes (5 bits each)
+  for(let b=0;b<bands;b++) bw.writeBits(Q[0][b], 5);
+  // write subsequent deltas (Rice of zigzag)
+  for(let f=1;f<frames;f++){
+    for(let b=0;b<bands;b++){
+      const d = (Q[f][b]|0) - (Q[f-1][b]|0);
+      const z = zigzagEncode(d|0);
+      riceEncodeOne(z, rice_k, bw);
+    }
+  }
+  const bytes = bw.getBytes();
+  const crc = crc32(bytes);
+  const b91 = base91_encode(bytes);
+  // compose textual output
+  const header=[
+    `# ANAC 1.1 | mode=${modeName} | bands=${bands} | fmin=80 | fmax=6000 | qbits=5 | base=91 | pred=LPC1 | rice_k=${rice_k} | frame_ms=${frame_ms} | sr=${SR_TARGET}`,
+    `# title=${fileBaseName} | date=${new Date().toISOString()} | duration_s=${(pcm.length/SR_TARGET).toFixed(3)}`,
+    `# frames=${frames} | bytes=${bytes.length} | crc32=0x${crc.toString(16).padStart(8,'0')}`
+  ];
+  // wrap base91 string to fixed columns for print
+  const COLS=220;
+  const lines=[...header];
+  for(let i=0;i<b91.length;i+=COLS){
+    lines.push(b91.slice(i,i+COLS));
+  }
+  return {text: lines.join('\n')};
+}
+
+// ======== Decoder path for SC32_LPC_Rice ========
+function maybeParseCompressedANAC(headerLines, dataLines){
+  const h0 = headerLines.join('\n');
+  const isSC = /mode\s*=\s*SC32[_ ]LPC[_ ]Rice/i.test(h0) || /base\s*=\s*91/.test(h0);
+  if(!isSC) return null;
+  const kv = Object.fromEntries((h0.match(/\b([a-zA-Z_]+)=([^|\n]+)/g)||[]).map(s=>{const i=s.indexOf('='); return [s.slice(0,i).trim(), s.slice(i+1).trim()];}));
+  const bands = kv.bands? parseInt(kv.bands):32;
+  const frame_ms = kv.frame_ms? parseInt(kv.frame_ms):20;
+  const rice_k = kv.rice_k? parseInt(kv.rice_k):3;
+  const sr = kv.sr? parseInt(kv.sr):SR_TARGET;
+  const b91 = dataLines.join('').replace(/\s+/g,'');
+  const bytes = base91_decode(b91);
+  // optional CRC check if present in header
+  const mcrc = /crc32=0x([0-9a-fA-F]{8})/.exec(h0);
+  if(mcrc){
+    const want = parseInt(mcrc[1],16)>>>0;
+    const got = crc32(bytes)>>>0;
+    if(want!==got) throw new Error(`CRC32 mismatch: expected 0x${mcrc[1]}, got 0x${got.toString(16)}`);
+  }
+  const br=new BitReader(bytes);
+  const frames = br.readBits(24) & 0xFFFFFF;
+  const B = br.readBits(8) & 0xFF;
+  const qbits = br.readBits(6) & 0x3F;
+  const k = br.readBits(5) & 0x1F;
+  const rows = new Array(frames);
+  // read first absolute frame
+  const first = new Array(B);
+  for(let b=0;b<B;b++) first[b] = br.readBits(qbits);
+  rows[0] = first.map(q5=>{ const amp=q5ToAmp(q5); return ampToQ(amp); });
+  // read deltas
+  let prev = first.slice();
+  for(let f=1;f<frames;f++){
+    const cur = new Array(B);
+    for(let b=0;b<B;b++){
+      const z = riceDecodeOne(k, br);
+      const d = zigzagDecode(z);
+      const q5 = (prev[b] + d) & ((1<<qbits)-1);
+      cur[b] = q5;
+    }
+    rows[f] = cur.map(q5=>{ const amp=q5ToAmp(q5); return ampToQ(amp); });
+    prev = cur;
+  }
+  const meta = `# parsed=SC32_LPC_Rice | bands=${B} | frames=${frames} | qbits=${qbits} | rice_k=${k}`;
+  return {mode:'sc32_lpc_rice', bands:B, fmin:80, fmax:6000, sr, frame_ms, meta, rows};
+}
+
+// ======== Hook encoder button for new mode ========
+
+</script>
+</body>
+</html>
